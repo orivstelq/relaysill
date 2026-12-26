@@ -47,11 +47,12 @@ def eligibility(view, lot):
     return "eligible" if supplier.data["status"] == "ready" else "disrupted"
 
 
-def ledger(view, pool):
+def ledger(view, pool, *, lines=None):
     stock = view.entities.get("inventory", {}).get(pool)
     count = view.entities.get("count", {}).get(pool)
-    lines = {}
-    assess(view, lines=lines)
+    if lines is None:
+        lines = {}
+        assess(view, lines=lines)
     lots = [
         dict(lot.data, lot=lot.entity, receipt=lot.receipt, reason=eligibility(view, lot))
         for lot in view.entities.get("inbound", {}).values()

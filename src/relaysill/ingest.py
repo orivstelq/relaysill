@@ -28,6 +28,7 @@ from .model import (
 WIRE_LIMIT = 65_536
 PAGE_BYTES = 2_000_000
 PAGE_BUDGET = 40
+HTTP_TIMEOUT = 5
 
 
 @dataclass(frozen=True)
@@ -244,13 +245,21 @@ def _http_page(source, cursor, anchor=None):
             raise SourceFailure("API credential missing or invalid")
         request.add_header("Authorization", "Bearer " + token)
     opener = build_opener(ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=5) as response:
+    with opener.open(request, timeout=HTTP_TIMEOUT) as response:
         if response.status != 200:
             raise SourceFailure("API must return a complete page with HTTP 200")
         if response.headers.get_content_type() != "application/json":
             raise SourceFailure("API returned an unexpected content type")
         length = response.headers.get("Content-Length")
-        raw = response.read(PAGE_BYTES + 1)
+        deadline = time.monotonic() + HTTP_TIMEOUT * 2
+        raw = bytearray()
+        while len(raw) <= PAGE_BYTES:
+            block = response.read1(min(65536, PAGE_BYTES + 1 - len(raw)))
+            if not block:
+                break
+            if time.monotonic() > deadline:
+                raise TimeoutError("API page timed out")
+            raw.extend(block)
         if length is not None and int(length) != len(raw):
             raise SourceFailure("API response length does not match the page")
     if len(raw) > PAGE_BYTES:
@@ -317,7 +326,12 @@ def _ensure_source(db, source):
             "SELECT contract,cursor,anchor FROM sources WHERE name=?", (source.name,)
         ).fetchone()
         if row["contract"] != source.contract():
-            raise SourceFailure("source contract changed. Use a new source name after review.")
+            message = "source contract changed. Verify the original configuration before resuming."
+            conn.execute(
+                "UPDATE sources SET checked_at=?, failure=?, complete=0 WHERE name=?",
+                (utcnow(), message, source.name),
+            )
+            return None
         conn.execute(
             "UPDATE sources SET adapter=?,checked_at=?,complete=0 WHERE name=?",
             (source.adapter, utcnow(), source.name),
@@ -410,7 +424,12 @@ def commit_page(db: Database, source: Source, cursor: int, page, *, fault=None):
 
 def sync(db, source, *, page_budget=PAGE_BUDGET, fault=None):
     bounded(page_budget, 1, PAGE_BUDGET)
-    cursor, anchor = _ensure_source(db, source)
+    checkpoint = _ensure_source(db, source)
+    if checkpoint is None:
+        raise SourceFailure(
+            "source contract changed. Verify the original configuration before resuming."
+        )
+    cursor, anchor = checkpoint
     totals = {"accepted": 0, "duplicates": 0, "quarantined": 0}
     for _ in range(page_budget):
         try:

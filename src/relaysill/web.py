@@ -207,6 +207,13 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
     def queue(key=None):
         page = number(request.args.get("page", "1"), 1, 20000)
         filters = {k: request.args[k].strip() for k in FILTERS if request.args.get(k)}
+        for name, allowed in {
+            "sort": ("priority", "due", "short"),
+            "case": ("unassigned", "open", "approved", "pending"),
+            "freshness": ("current", "uncertain"),
+        }.items():
+            if name in filters and filters[name] not in allowed:
+                abort(400, "Invalid filter selection.")
         if any(len(v) > 100 for v in filters.values()) or filters.get("category", "") not in (
             "",
             *CATEGORIES,
@@ -221,7 +228,7 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
                     "SELECT id,alert_key,status FROM cases WHERE status!='resolved'"
                 )
             }
-            matches, details, _ = investigate(view, filters, active, offline)
+            matches, details, lines = investigate(view, filters, active, offline)
             start = (page - 1) * PAGE_SIZE
             selected = matches[start : start + PAGE_SIZE]
             if request.path.startswith("/api/"):
@@ -266,7 +273,8 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
             meta=meta,
             line=line,
             customer=customer,
-            book=ledger(view, line["pool"]) if line else None,
+            all_lines=lines,
+            book=ledger(view, line["pool"], lines=lines) if line else None,
         )
 
     @app.get("/overview")

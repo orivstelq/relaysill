@@ -51,3 +51,13 @@ def test_scope_export_and_scenarios(populated):
     assert browser.get("/scenarios", query_string=params).status_code == 200
     with populated.connect() as conn:
         assert conn.execute("select count(*) from observations").fetchone()[0] == 22
+
+
+def test_request_limits_and_empty_source(database):
+    browser = app_for(database, hosts=("localhost",)).test_client()
+    assert browser.post("/signin", data={"name": "x" * 9000}).status_code == 413
+    password = secrets.token_urlsafe()
+    accounts.add_user(database, "empty", "viewer", password)
+    sign_in(browser, "empty", password)
+    assert browser.get("/api/alerts").json["total"] == 0
+    assert browser.get("/api/alerts?sort=invalid").status_code == 400

@@ -75,6 +75,8 @@ def identifier(value) -> str:
 def timestamp(value) -> str:
     if not isinstance(value, str) or not STAMP.fullmatch(value):
         raise ValueError("timestamp must be ISO 8601 with a UTC offset and seconds")
+    if not value.endswith("Z") and int(value[-2:]) >= 60:
+        raise ValueError("invalid UTC offset minutes")
     try:
         return datetime.fromisoformat(value).astimezone(UTC).isoformat(timespec="microseconds")
     except (ValueError, OverflowError) as exc:

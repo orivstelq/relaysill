@@ -15,7 +15,7 @@
 {% if meta.vendor %}<p><a href="/suppliers?{{ dict(scope,supplier=meta.vendor)|urlencode }}">Supplier receipts and customer exposure</a></p>{% endif %}
 {% for pool in meta.pools %}<p><a href="/supply?{{ dict(scope,pool=pool)|urlencode }}">Inspect {{ pool }}</a> · <a href="/scenarios?{{ dict(scope,pool=pool)|urlencode }}">Compare supply</a></p>{% endfor %}
 {% if alert.affected and not line %}<h3>Related order lines</h3>
-{% for order in alert.affected %}<a class="linked" href="{{ url_for('alert',key='order:'+order,**scope) }}#inspector">{{ order }}</a> {% endfor %}
+{% for order in alert.affected %}<a class="linked" href="{% if all_lines[order].uncovered or all_lines[order].due<view.effective %}{{ url_for('alert',key='order:'+order,**scope) }}#inspector{% else %}/evidence/{{ all_lines[order].receipt }}{% endif %}">{{ order }}</a> {% endfor %}
 {% if alert.omitted_orders %}<p>{{ alert.omitted_orders }} more. Inspect the full pool ledger.</p>{% endif %}{% endif %}
 <section class="decision"><h3>Recommended response</h3><p>{{ alert.recommendation }}</p>
 {% for case in history %}<a href="/cases/{{ case.id }}">Case #{{ case.id }} · {{ case.status }}</a> {% endfor %}

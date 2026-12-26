@@ -97,3 +97,65 @@ def test_http_backpressure_and_contract(database):
         server.shutdown()
         server.server_close()
         worker.join()
+
+
+def test_interrupted_body_timeout_and_no_redirect(database, monkeypatch):
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from relaysill import ingest
+
+    monkeypatch.setattr(ingest, "HTTP_TIMEOUT", 0.2)
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path.startswith("/sleep"):
+                time.sleep(0.5)
+                return
+            if self.path.startswith("/redirect"):
+                self.send_response(302)
+                self.send_header("Location", "/forbidden")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1024")
+            self.end_headers()
+            self.wfile.write(b'{"items":[]}')
+
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):
+            from socketserver import TCPServer
+
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for path in ("redirect", "partial", "sleep"):
+                source = Source(
+                    path,
+                    "http",
+                    f"http://127.0.0.1:{server.server_port}/{path}",
+                    frozenset({"order"}),
+                    50,
+                    {},
+                )
+                with pytest.raises(SourceFailure):
+                    sync(database, source)
+            assert not any("/forbidden" in p for p in requests)
+            assert sum("/sleep" in p for p in requests) == 3
+            with database.connect() as c:
+                assert (
+                    c.execute(
+                        "select count(*) from sources where failure is not null and cursor=0 and success_at is null"
+                    ).fetchone()[0]
+                    == 3
+                )
+        finally:
+            server.shutdown()
+            worker.join()
