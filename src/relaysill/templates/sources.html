@@ -6,10 +6,10 @@
   <div class="panel-head"><div><h2>Sync progress</h2><p>Counts reflect committed source positions</p></div></div>
   {% if rows %}
   <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable source health table">
-  <table><thead><tr><th scope="col">Source</th><th scope="col">Checkpoint</th><th scope="col">Accepted</th><th scope="col">Duplicates</th><th scope="col">Quarantined</th><th scope="col">Last success</th></tr></thead>
+  <table><thead><tr><th scope="col">Source</th><th>Poll state</th><th>Last attempt UTC</th><th>Newest effective UTC</th><th scope="col">Checkpoint</th><th scope="col">Accepted</th><th scope="col">Duplicates</th><th scope="col">Quarantined</th><th scope="col">Last success</th></tr></thead>
   <tbody>{% for row in rows %}<tr>
-    <th scope="row">{{ row.name }}{% if row.failure %}<span class="row-detail failed">{{ row.failure }}</span>{% endif %}</th>
-    <td>{{ row.cursor }}</td><td>{{ row.accepted }}</td><td>{{ row.duplicates }}</td><td>{{ row.quarantined }}</td>
+    <th scope="row">{{ row.name }} · {{ row.adapter or "Awaiting sync" }}{% if row.failure %}<span class="row-detail failed">{{ row.failure }}</span>{% endif %}</th>
+    <td>{{ row.status }}</td><td>{{ row.checked_at or "Never" }}</td><td>{{ row.observed_at or "No observation" }}</td><td>{{ row.cursor }}</td><td>{{ row.accepted }}</td><td>{{ row.duplicates }}</td><td>{{ row.quarantined }}</td>
     <td>{{ row.success_at[:16]|replace("T"," ") if row.success_at else "No successful sync" }}{% if row.success_at %} UTC{% endif %}</td>
   </tr>{% endfor %}</tbody></table>
   </div>

@@ -1,43 +1,29 @@
-{% extends "base.html" %}
-{% block body %}
-<a class="back" href="{{ url_for('queue', at=view.effective, known=view.known) }}">← Exception queue</a>
-<div class="page-head">
-  <div><div class="eyebrow">{{ alert.category }}</div><h1>{{ alert.title }}</h1></div>
-  <div class="snapshot"><span>Snapshot · receipt {{ view.known }}</span>
-    <time datetime="{{ view.effective }}">{{ view.effective[:16]|replace("T", " ") }} UTC</time></div>
-</div>
-<div class="workspace investigation">
-  <section class="panel prose assessment">
-    <div class="section-title"><h2>Assessment</h2><span class="severity {{ alert.severity|lower }}">{{ alert.severity }}</span></div>
-    <p>{{ alert.detail }}</p>
-    {% if alert.affected and alert.category != 'Order risk' %}
-    <h3>Affected order lines</h3>
-    <ul class="linked-lines">
-      {% for order in alert.affected %}
-        <li><a href="{{ url_for('alert', key='order:'+order, at=view.effective, known=view.known) }}">{{ order }}</a></li>
-      {% endfor %}
-    </ul>
-    {% if alert.omitted_orders %}<p class="muted">{{ alert.omitted_orders }} more affected lines. Use the Order risk filter to browse.</p>{% endif %}
-    {% endif %}
-    {% if alert.category == 'Order risk' and g.user.role in ('admin','approver') %}
-      <a href="{{ url_for('context', order=alert.affected[0], at=view.effective, known=view.known) }}">View financial and support context</a>
-    {% endif %}
-  </section>
-<aside class="panel prose decision">
-  <h2>Recommended action</h2><p>{{ alert.recommendation }}</p>
-  {% if current %}<a class="button" href="{{ url_for('case_detail', case_id=current.id) }}">Open case #{{ current.id }}</a>
-  {% elif can_create %}
-  <form class="form-stack" method="post" action="{{ url_for('open_case') }}">
-    <input type="hidden" name="csrf" value="{{ g.user.csrf }}">
-    <input type="hidden" name="key" value="{{ alert.key }}">
-    <input type="hidden" name="at" value="{{ view.effective }}">
-    <input type="hidden" name="known" value="{{ view.known }}">
-    <label for="note">Opening note</label>
-    <input id="note" name="note" maxlength="900" required>
-    <button type="submit">Open investigation</button>
-  </form>
-  {% endif %}
-</aside>
+<article id="inspector" tabindex="-1">
+<a class="back" href="{{ url_for('queue',page=page,**params) }}#row-{{ alerts.index(alert)+1 if alert in alerts else 1 }}">← Exception queue</a>
+<div class="page-head"><h2>{{ alert.title }}</h2><a href="{{ url_for('export',key=alert.key,**scope) }}">Export evidence</a></div>
+{% if line %}<strong>{{ customer.data.name if customer else line.customer }} · {{ line.pool }}</strong>{% endif %}
+<p>{{ alert.detail }}</p>
+{% if line %}
+{% if book.stale %}<p class="notice">Book balance is over 24 hours old.</p>{% endif %}
+<dl class="data-fields math">
+{% for label,value in [('Book stock',line.initial if line.initial!=none else 'Unknown · assume 0'),('Eligible inbound by due date','+' ~ line.inbound),('Earlier commitments','−' ~ line.prior),('Outstanding backlog before this line',line.backlog),('Requested',line.requested),('Allocated',line.allocated),('Uncovered',line.uncovered),('Projected after demand',line.projected)] %}
+<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% for lot in book.lots %}<p><a href="/evidence/{{ lot.receipt }}">{{ lot.lot }}</a> · {{ lot.units }} units · {{ lot.arrival[:16]|replace('T',' ') }} UTC · {{ 'after due date' if lot.reason=='eligible' and lot.arrival>line.due else lot.reason }}
+<a href="{{ '/suppliers?'+(dict(scope,supplier=lot.supplier)|urlencode) }}">{{ lot.supplier }}</a></p>{% endfor %}
+{% if g.user.role in ('admin','approver') %}<a href="{{ url_for('context',order=line.order,**scope) }}">View financial and support context</a>{% endif %}
+{% endif %}
+{% if meta.vendor %}<p><a href="/suppliers?{{ dict(scope,supplier=meta.vendor)|urlencode }}">Supplier receipts and customer exposure</a></p>{% endif %}
+{% for pool in meta.pools %}<p><a href="/supply?{{ dict(scope,pool=pool)|urlencode }}">Inspect {{ pool }}</a> · <a href="/scenarios?{{ dict(scope,pool=pool)|urlencode }}">Compare supply</a></p>{% endfor %}
+{% if alert.affected and not line %}<h3>Related order lines</h3>
+{% for order in alert.affected %}<a class="linked" href="{{ url_for('alert',key='order:'+order,**scope) }}#inspector">{{ order }}</a> {% endfor %}
+{% if alert.omitted_orders %}<p>{{ alert.omitted_orders }} more. Inspect the full pool ledger.</p>{% endif %}{% endif %}
+<section class="decision"><h3>Recommended response</h3><p>{{ alert.recommendation }}</p>
+{% for case in history %}<a href="/cases/{{ case.id }}">Case #{{ case.id }} · {{ case.status }}</a> {% endfor %}
+{% if not current and can_create %}
+<form class="form-stack" method="post" action="/cases">
+<input type="hidden" name="csrf" value="{{ g.user.csrf }}"><input type="hidden" name="key" value="{{ alert.key }}">
+{% for k,v in scope.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<label for="note">Opening note</label><input id="note" name="note" maxlength="900" required><button>Open investigation</button>
+</form>{% endif %}</section>
 {% include "_evidence.html" %}
-</div>
-{% endblock %}
+</article>
