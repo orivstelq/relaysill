@@ -5,12 +5,12 @@ import random
 
 import pytest
 from conftest import BASE
-from relaysill.scenarios import compare, ledger
 from test_allocator import stamp, unit_oracle
 
 from relaysill.ingest import Source, sync
 from relaysill.model import dump
 from relaysill.risk import Observation, Snapshot, assess, snapshot
+from relaysill.scenarios import compare, ledger
 
 
 def fixture(orders, stock, lots):

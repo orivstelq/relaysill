@@ -26,6 +26,7 @@ class Observation:
     effective: str
     recorded: str
     data: dict[str, Any]
+    rank: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,14 +72,14 @@ def snapshot(conn, effective: str, known: int | None = None, *, restricted=False
         ) AS winner
         FROM observations WHERE receipt <= ? AND effective <= ?
           AND (? OR kind NOT IN ('finance','support'))
-    ) SELECT o.receipt,o.source,o.position,o.kind,o.entity,o.effective,o.recorded,o.data
+    ) SELECT o.receipt,o.source,o.position,o.kind,o.entity,o.effective,o.recorded,o.data,o.rank
       FROM ranked JOIN observations o USING(receipt) WHERE winner=1 LIMIT ?""",
         (known, effective, restricted, MAX_ENTITIES + 1),
     )
     for index, row in enumerate(rows):
         if index >= MAX_ENTITIES:
             raise SnapshotLimit("This snapshot exceeds the supported entity limit.")
-        item = Observation(**(dict(row) | {"data": json.loads(row["data"])}))
+        item = Observation(*row[:7], json.loads(row[7]), row[8])
         entities[item.kind][item.entity] = item
     return Snapshot(effective, known, dict(entities))
 
@@ -93,7 +94,7 @@ def evidence(records) -> tuple[int, ...]:
     return tuple(keys)
 
 
-def assess(view: Snapshot) -> list[Alert]:
+def assess(view: Snapshot, *, lines=None) -> list[Alert]:
     entities = view.entities
     stock = entities.get("inventory", {})
     counts = entities.get("count", {})
@@ -116,6 +117,8 @@ def assess(view: Snapshot) -> list[Alert]:
     for key, queue in sorted(orders.items()):
         balance = stock.get(key)
         available = possible = balance.data["units"] if balance else 0
+        initial = available
+        committed = 0
         arrivals = iter(sorted(inbound[key], key=lambda lot: (lot.data["arrival"], lot.entity)))
         arrival = next(arrivals, None)
         confirmed = deque(maxlen=6)
@@ -141,6 +144,24 @@ def assess(view: Snapshot) -> list[Alert]:
             units = order.data["units"]
             missing = max(0, units - max(0, available))
             attributable = missing - max(0, units - max(0, possible))
+            if lines is not None:
+                lines[order.entity] = {
+                    "order": order.entity,
+                    "pool": key,
+                    "customer": order.data["customer"],
+                    "due": due,
+                    "initial": initial if balance else None,
+                    "inbound": available + committed - initial,
+                    "prior": committed,
+                    "backlog": max(0, -available),
+                    "requested": units,
+                    "allocated": units - missing,
+                    "uncovered": missing,
+                    "projected": available - units,
+                    "collective": attributable if balance else None,
+                    "receipt": order.receipt,
+                }
+            committed += units
             customer = customers.get(order.data["customer"])
             if missing or due < now:
                 story = []
