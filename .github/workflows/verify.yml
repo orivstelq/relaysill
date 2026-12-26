@@ -38,3 +38,4 @@ jobs:
       - if: runner.os == 'macOS'
         run: npx --no-install playwright install chromium
       - run: npm run browser
+      - run: node scripts/public.mjs
