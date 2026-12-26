@@ -9,7 +9,7 @@ from dataclasses import asdict
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
-from . import accounts, cases
+from . import accounts, cases, review
 from .accounts import COOKIE, SESSION_SECONDS
 from .db import utcnow
 from .model import MAX_POSITION, RESTRICTED, dump, timestamp
@@ -81,6 +81,13 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
 
     @app.before_request
     def security():
+        if request.method == "POST":
+            origin = request.headers.get("Origin")
+            expected = ("https" if secure else request.scheme) + "://" + request.host
+            if (origin is not None and origin != expected) or request.headers.get(
+                "Sec-Fetch-Site"
+            ) in ("cross-site", "same-site"):
+                abort(403, "Submit this form from the local desk.")
         if request.endpoint in (None, "static", "sign_in"):
             return
         with db.connect() as conn:
@@ -366,19 +373,37 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
                 "SELECT * FROM decisions WHERE case_id=? ORDER BY version DESC", (case_id,)
             ).fetchall()
             pin = json.loads(row["pinned"])
-            records = read_observations(conn, pin["evidence"])
+            attached = {
+                r["version"]: r["receipt"]
+                for r in conn.execute("SELECT * FROM case_evidence WHERE case_id=?", (case_id,))
+            }
+            proposals = {
+                r["version"]: json.loads(r["snapshot"])
+                for r in conn.execute("SELECT * FROM proposals WHERE case_id=?", (case_id,))
+            }
+            changes = review.differences(conn, row) if row["status"] == "pending" else []
+            records = read_observations(
+                conn, list(dict.fromkeys(pin["evidence"] + list(attached.values())))
+            )
         actions = []
         owner = row["owner"] == g.user["name"] or g.user["role"] == "admin"
         if row["status"] == "open" and owner and "edit" in caps():
-            actions = [("note", "Add note"), ("submit", "Request approval")]
+            actions = [
+                ("note", "Add note"),
+                ("evidence", "Attach receipt"),
+                ("submit", "Request approval"),
+            ]
         elif (
             row["status"] == "pending"
             and row["proposed_by"] != g.user["name"]
             and "approve" in caps()
         ):
-            actions = [("approve", "Approve"), ("return", "Return for revision")]
+            actions = [] if changes else [("approve", "Approve")]
+            actions.append(("return", "Return for revision"))
         elif row["status"] == "approved" and owner and "edit" in caps():
-            actions = [("resolve", "Resolve case")]
+            actions = [("resolve", "Report resolution"), ("executed", "Report external execution")]
+        elif row["status"] == "resolved" and owner and "edit" in caps():
+            actions = [("reopen", "Reopen investigation")]
         return render_template(
             "case.html",
             title=row["title"],
@@ -387,6 +412,9 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
             pin=pin,
             records=records,
             actions=actions,
+            attached=attached,
+            proposals=proposals,
+            changes=changes,
         )
 
     @app.post("/cases/<int:case_id>")
@@ -397,7 +425,15 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
         note = request.form.get("note", "")
         action = request.form.get("action", "")
         with db.connect(write=True) as conn:
-            if not cases.transition(conn, case_id, version, actor_at(conn), action, note):
+            if not cases.transition(
+                conn,
+                case_id,
+                version,
+                actor_at(conn),
+                action,
+                note,
+                receipt=number(request.form.get("receipt"), 1) if action == "evidence" else None,
+            ):
                 abort(404, "This case is unavailable.")
         return redirect(url_for("case_detail", case_id=case_id), code=303)
 

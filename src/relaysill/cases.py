@@ -1,5 +1,6 @@
 import sqlite3
 
+from . import review
 from .db import utcnow
 from .model import dump, short_text
 
@@ -40,7 +41,7 @@ def create(conn, pin, actor, note):
     return case_id
 
 
-def transition(conn, case_id, version, actor, action, note):
+def transition(conn, case_id, version, actor, action, note, *, receipt=None):
     row = conn.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
     if row is None:
         return False
@@ -56,6 +57,9 @@ def transition(conn, case_id, version, actor, action, note):
         raise Conflict("A newer case revision is available. Reload before applying a decision.")
     states = {
         ("open", "note"): "open",
+        ("open", "evidence"): "open",
+        ("resolved", "reopen"): "open",
+        ("approved", "executed"): "approved",
         ("open", "submit"): "pending",
         ("pending", "approve"): "approved",
         ("pending", "return"): "open",
@@ -64,8 +68,23 @@ def transition(conn, case_id, version, actor, action, note):
     next_status = states.get((row["status"], action))
     if next_status is None:
         raise Conflict("That decision is unavailable in the current case state.")
+    if action == "evidence":
+        if not conn.execute(
+            "SELECT 1 FROM observations WHERE receipt=? AND kind NOT IN ('support','finance')",
+            (receipt,),
+        ).fetchone():
+            raise Denied("Choose an available operational receipt.")
+    if (
+        action == "reopen"
+        and conn.execute(
+            "SELECT 1 FROM cases WHERE alert_key=? AND status!='resolved'", (row["alert_key"],)
+        ).fetchone()
+    ):
+        raise Conflict("Another active investigation exists for this exception.")
+    if action == "approve" and review.differences(conn, row):
+        raise Conflict("Review evidence changed. Return the proposal for reconsideration.")
     proposed_by = name if action == "submit" else row["proposed_by"]
-    if action == "return":
+    if action in ("return", "reopen"):
         proposed_by = None
     now = utcnow()
     conn.execute(
@@ -76,4 +95,11 @@ def transition(conn, case_id, version, actor, action, note):
         "INSERT INTO decisions VALUES (?,?,?,?,?,?)",
         (case_id, version + 1, name, action, note, now),
     )
+    if action == "submit":
+        conn.execute(
+            "INSERT INTO proposals VALUES (?,?,?)",
+            (case_id, version + 1, dump(review.proposal(conn, row))),
+        )
+    if action == "evidence":
+        conn.execute("INSERT INTO case_evidence VALUES (?,?,?)", (case_id, version + 1, receipt))
     return True
