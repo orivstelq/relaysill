@@ -45,3 +45,13 @@ Set alias maps per source in the SKU, site, supplier, customer and order namespa
 The transaction writes accepted records, quarantines and the source checkpoint together. Identical copies of a source event count as duplicates. Conflicting copies are quarantined and do not overwrite evidence. Source configuration fingerprints prevent resuming an existing cursor with a changed contract. An active read after a competing sync rechecks the committed cursor before accepting a page.
 
 The current observation at an effective time and receipt cutoff is chosen by latest effective timestamp, highest source rank, lexical source name, and latest source position. A late-arriving correction with an older effective timestamp changes replay before a newer observation, while today still shows the newer one. Rank breaks timestamp ties. Use common clocks and deliberate source precedence rather than relying on rank to override newer information. Cases pin the matched source receipts and rule version.
+
+## Recovery and freshness
+
+A page with rows leaves completion unconfirmed until an empty page arrives. Partial NDJSON tails wait for a newline and remain incomplete. The latest successful page and attempted poll are independent of the newest observed effective timestamp. Treat a poll older than one hour as stale. A healthy empty feed does not prove inventory coverage. Historical replay shows live feed warnings separately.
+
+The local adapters check the most recent committed frame against its stored digest on resume. A migrated cursor acquires a digest on its next nonempty page. This check cannot detect all rewrites earlier in the file. HTTP publishers may add an integer `high_water` to the envelope. A watermark below the cursor or an empty page below the watermark fails. Without that field, a reset returning an empty page cannot be distinguished from a genuinely empty result. Check publisher retention independently.
+
+HTTP uses a five-second socket timeout and checks elapsed time while reading the body. Transport failures and HTTP 408, 429, 500, 502, 503 and 504 allow two retries after 100 and 200 ms. A malformed page fails without committing it. Re-run sync after recovery. Check the last confirmed position before trusting a replay. Never rewind a checkpoint manually.
+
+After truncation, restore the original append-only stream including its committed prefix. For replacement streams or corrected mappings, preserve the old workspace, rebuild into a separate database from complete authoritative exports, and reconcile before switching. Adding a new inbound stream alongside its predecessor can double-count one lot. For missing stock, verify aliases, units, site and latest balance before making a commitment.

@@ -8,25 +8,33 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+{% set scope = dict(at=view.effective, known=view.known) if view is defined else {} %}
+{% macro links() %}
+{% for path,label in [('/overview','Overview'),('/','Exceptions'),('/supply','Supply and demand'),('/suppliers','Suppliers'),('/scenarios','Scenarios'),('/cases','Cases'),('/sources','Sources'),('/settings','Settings')] %}
+{% if path!='/sources' or g.user.role=='admin' %}
+<a href="{{ path }}{% if scope and path in ('/overview','/','/supply','/suppliers','/scenarios') %}?{{ scope|urlencode }}{% endif %}" {% if request.path==path or (path=='/' and request.endpoint=='alert') %}aria-current="page"{% endif %}>{{ label }}</a>
+{% endif %}
+{% endfor %}
+{% endmacro %}
 <header class="mast">
-  <div class="mast-inner">
-    <a class="wordmark" href="{{ url_for('queue') if g.user else url_for('sign_in') }}">Relaysill</a>
-    {% if g.user %}
-    <nav aria-label="Main navigation">
-      <a href="{{ url_for('queue') }}"{% if request.endpoint in ('queue','alert','evidence') %} aria-current="page"{% endif %}>Exceptions</a>
-      <a href="{{ url_for('case_queue') }}"{% if request.endpoint in ('case_queue','case_detail') %} aria-current="page"{% endif %}>Cases</a>
-      {% if g.user.role == 'admin' %}<a href="{{ url_for('sources') }}"{% if request.endpoint == 'sources' %} aria-current="page"{% endif %}>Sources</a>{% endif %}
-    </nav>
-    <form class="session" method="post" action="{{ url_for('sign_out') }}">
-      <input type="hidden" name="csrf" value="{{ g.user.csrf }}">
-      <span>{{ g.user.name }} <small>{{ g.user.role }}</small></span>
-      <button class="quiet" type="submit">Sign out</button>
-    </form>
-    {% endif %}
-  </div>
+<a class="wordmark" href="/">Relaysill</a>
+{% if g.user %}
+<nav aria-label="Main navigation">{{ links() }}</nav>
+<details class="compact"><summary>Menu</summary><nav aria-label="Workspace">{{ links() }}</nav></details>
+<form class="session" method="post" action="/signout">
+<input type="hidden" name="csrf" value="{{ g.user.csrf }}">
+<span>{{ g.user.name }} · {{ g.user.role }}</span><button class="quiet">Sign out</button>
+</form>
+{% endif %}
 </header>
-<main id="main" class="container" tabindex="-1">
-  {% block body %}{% endblock %}
+<main id="main" tabindex="-1">
+{% if scope %}
+<div class="scope"><strong>{{ 'Historical snapshot' if request.args.get('at') or request.args.get('known') else 'Current snapshot' }}</strong>
+<time datetime="{{ view.effective }}">{{ view.effective[:19]|replace('T',' ') }} UTC</time>
+<span>Receipt {{ view.known }} · Rule 1</span><a href="/">Current queue</a>
+{% if degraded %}<strong class="warning">Live feeds incomplete · Verify before acting</strong>{% else %}<span>Check source completeness before committing</span>{% endif %}</div>
+{% endif %}
+{% block body %}{% endblock %}
 </main>
 </body>
 </html>

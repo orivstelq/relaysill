@@ -9,11 +9,13 @@ from dataclasses import asdict
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
-from . import accounts, cases
+from . import accounts, cases, review
 from .accounts import COOKIE, SESSION_SECONDS
 from .db import utcnow
-from .model import MAX_POSITION, RESTRICTED, dump, timestamp
+from .desk import FILTERS, degraded, health, investigate
+from .model import MAX_POSITION, RESTRICTED, dump, fingerprint, timestamp
 from .risk import SnapshotLimit, assess, snapshot
+from .scenarios import compare, digest, eligibility, ledger, pool_of, pools
 
 LOGIN_COOKIE = "relaysill_login"
 PAGE_SIZE = 25
@@ -81,6 +83,13 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
 
     @app.before_request
     def security():
+        if request.method == "POST":
+            origin = request.headers.get("Origin")
+            expected = ("https" if secure else request.scheme) + "://" + request.host
+            if (origin is not None and origin != expected) or request.headers.get(
+                "Sec-Fetch-Site"
+            ) in ("cross-site", "same-site"):
+                abort(403, "Submit this form from the local desk.")
         if request.endpoint in (None, "static", "sign_in"):
             return
         with db.connect() as conn:
@@ -98,7 +107,7 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
     def response_headers(response):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'self'; img-src 'self'; "
@@ -189,81 +198,218 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
         response.delete_cookie(COOKIE, samesite="Strict", secure=secure)
         return response
 
+    @app.get("/alerts/<path:key>")
+    def alert(key):
+        return queue(key)
+
     @app.get("/api/alerts")
     @app.get("/")
-    def queue():
-        category = request.args.get("category", "")
-        term = request.args.get("q", "").strip().casefold()
-        page = number(request.args.get("page", "1"), 1, 20_000)
-        if len(term) > 100 or category not in ("", *CATEGORIES):
+    def queue(key=None):
+        page = number(request.args.get("page", "1"), 1, 20000)
+        filters = {k: request.args[k].strip() for k in FILTERS if request.args.get(k)}
+        for name, allowed in {
+            "sort": ("priority", "due", "short"),
+            "case": ("unassigned", "open", "approved", "pending"),
+            "freshness": ("current", "uncertain"),
+        }.items():
+            if name in filters and filters[name] not in allowed:
+                abort(400, "Invalid filter selection.")
+        if any(len(v) > 100 for v in filters.values()) or filters.get("category", "") not in (
+            "",
+            *CATEGORIES,
+        ):
             abort(400, "Filter parameters are out of range.")
         with db.connect() as conn:
             view = find_snapshot(conn, request.args)
-            alerts = assess(view)
-            degraded = bool(
-                conn.execute(
-                    "SELECT EXISTS(SELECT 1 FROM sources WHERE failure IS NOT NULL)"
-                ).fetchone()[0]
-            )
-            current_keys = {
-                row["alert_key"]: row["id"]
-                for row in conn.execute("SELECT id,alert_key FROM cases WHERE status != 'resolved'")
+            offline = degraded(conn)
+            active = {
+                r["alert_key"]: r
+                for r in conn.execute(
+                    "SELECT id,alert_key,status FROM cases WHERE status!='resolved'"
+                )
             }
-        filtered = [
-            item
-            for item in alerts
-            if (not category or category == item.category)
-            and (not term or term in (item.key + " " + item.title).casefold())
-        ]
-        start = (page - 1) * PAGE_SIZE
-        selected = filtered[start : start + PAGE_SIZE]
-        if request.path.startswith("/api/"):
-            return jsonify(
-                effective=view.effective,
-                known=view.known,
-                total=len(filtered),
-                page=page,
-                alerts=[asdict(item) for item in selected],
-            )
-        counts = {key: sum(item.category == key for item in alerts) for key in CATEGORIES}
+            matches, details, lines = investigate(view, filters, active, offline)
+            start = (page - 1) * PAGE_SIZE
+            selected = matches[start : start + PAGE_SIZE]
+            if request.path.startswith("/api/"):
+                return jsonify(
+                    effective=view.effective,
+                    known=view.known,
+                    total=len(matches),
+                    page=page,
+                    alerts=[asdict(item) | details[item.key] for item in selected],
+                )
+            item = next((a for a in matches if a.key == key), None) if key else None
+            if key and not item:
+                abort(404, "This alert is unavailable in the selected snapshot or filters.")
+            records = read_observations(conn, item.evidence) if item else []
+            history = conn.execute(
+                "SELECT id,status FROM cases WHERE alert_key=? ORDER BY id DESC LIMIT 20", (key,)
+            ).fetchall()
+        meta = details.get(key)
+        line = meta["line"] if meta else None
+        customer = view.entities.get("customer", {}).get(line["customer"]) if line else None
+        params = dict(filters, at=view.effective, known=view.known)
         return render_template(
             "queue.html",
-            title="Exception queue",
+            title=item.title if item else "Exception queue",
             view=view,
             alerts=selected,
-            counts=counts,
+            details=details,
             categories=CATEGORIES,
-            category=category,
-            keys=current_keys,
+            filters=filters,
+            counts={c: sum(a.category == c for a in matches) for c in CATEGORIES},
+            keys=active,
             page=page,
-            query=term,
-            total=len(filtered),
-            total_all=len(alerts),
-            next_page=start + PAGE_SIZE < len(filtered),
-            filters=request.args,
-            degraded=degraded,
+            total=len(matches),
+            next_page=start + PAGE_SIZE < len(matches),
+            degraded=offline,
+            alert=item,
+            records=records,
+            history=history,
+            current=active.get(key),
+            can_create="create" in caps(),
+            params=params,
+            meta=meta,
+            line=line,
+            customer=customer,
+            all_lines=lines,
+            book=ledger(view, line["pool"], lines=lines) if line else None,
         )
 
-    @app.get("/alerts/<path:key>")
-    def alert(key):
+    @app.get("/overview")
+    def overview():
+        with db.connect() as conn:
+            view = find_snapshot(conn, request.args)
+            lines = {}
+            alerts = assess(view, lines=lines)
+            recent = conn.execute(
+                """SELECT receipt,kind,entity,recorded FROM observations
+                WHERE kind NOT IN ('finance','support') AND effective<=? AND receipt<=?
+                ORDER BY receipt DESC LIMIT 12""",
+                (view.effective, view.known),
+            ).fetchall()
+            pending = conn.execute("SELECT count(*) FROM cases WHERE status='pending'").fetchone()[
+                0
+            ]
+            offline = degraded(conn)
+        totals = {}
+        for line in lines.values():
+            if line["uncovered"]:
+                pool = line["pool"]
+                totals[pool] = totals.get(pool, 0) + line["uncovered"]
+        return render_template(
+            "overview.html",
+            title="Overview",
+            view=view,
+            total=len(alerts),
+            affected=sum(a.category == "Order risk" for a in alerts),
+            pending=pending,
+            recent=recent,
+            totals=totals,
+            degraded=offline,
+        )
+
+    @app.get("/supply")
+    @app.get("/scenarios")
+    @app.get("/suppliers")
+    @app.get("/api/scenarios")
+    def supply():
+        with db.connect() as conn:
+            view = find_snapshot(conn, request.args)
+            offline = degraded(conn)
+        mode = request.path.split("/")[-1]
+        options = pools(view)
+        pool = request.args.get("pool", options[0] if options else "")
+        if pool and pool not in options:
+            abort(400, "Unknown SKU or site.")
+        vendors = view.entities.get("supplier", {})
+        vendor = request.args.get("supplier", next(iter(sorted(vendors)), ""))
+        change = None
+        result = None
+        lots = []
+        lines = {}
+        if mode == "suppliers":
+            assess(view, lines=lines)
+            lots = [
+                (lot, pool_of(lot), eligibility(view, lot))
+                for lot in view.entities.get("inbound", {}).values()
+                if lot.data["supplier"] == vendor
+            ]
+        elif mode == "scenarios" and request.args.get("action"):
+            if not request.args.get("at") or not request.args.get("known"):
+                abort(400, "Select a frozen snapshot first.")
+            change = {
+                k: request.args[k]
+                for k in ("action", "lot", "arrival", "units")
+                if request.args.get(k)
+            }
+            if "units" in change:
+                change["units"] = number(change["units"], 1, 1000000)
+            result = compare(view, pool, change)
+        if request.path.startswith("/api/"):
+            if not result:
+                abort(400, "Specify a scenario change.")
+            return jsonify(result)
+        book = (
+            result["baseline"]
+            if result
+            else ledger(view, pool)
+            if pool and mode != "suppliers"
+            else None
+        )
+        return render_template(
+            "supply.html",
+            title={
+                "suppliers": "Suppliers",
+                "scenarios": "Scenarios",
+                "supply": "Supply and demand",
+            }[mode],
+            mode=mode,
+            view=view,
+            options=options,
+            pool=pool,
+            book=book,
+            result=result,
+            change=change,
+            vendors=vendors,
+            vendor=vendor,
+            lots=lots,
+            lines=lines,
+            degraded=offline,
+        )
+
+    @app.get("/settings")
+    def settings():
+        with db.connect() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+        return render_template(
+            "settings.html", title="Settings", version=version, sqlite=sqlite3.sqlite_version
+        )
+
+    @app.get("/export/<path:key>")
+    def export(key):
         with db.connect() as conn:
             view = find_snapshot(conn, request.args)
             item = next((a for a in assess(view) if a.key == key), None)
             if not item:
-                abort(404, "This alert is unavailable in the selected snapshot.")
-            records = read_observations(conn, item.evidence)
-            current = conn.execute(
-                "SELECT id FROM cases WHERE alert_key=? AND status != 'resolved'", (key,)
-            ).fetchone()
-        return render_template(
-            "alert.html",
-            title=item.title,
-            alert=item,
-            view=view,
-            records=records,
-            current=current,
-            can_create="create" in caps(),
-        )
+                abort(404)
+            rows = conn.execute(
+                """SELECT * FROM observations WHERE receipt IN (SELECT value FROM json_each(?))
+                AND kind NOT IN ('support','finance') ORDER BY receipt""",
+                (dump(item.evidence),),
+            )
+            bundle = {
+                "alert": item.pin(view),
+                "snapshot_sha256": digest(view),
+                "records": [
+                    dict(r) | {"data": json.loads(r["data"]), "original": json.loads(r["original"])}
+                    for r in rows
+                ],
+            }
+        response = jsonify(payload=bundle, sha256=fingerprint(dump(bundle).encode()))
+        response.headers["Content-Disposition"] = "attachment; filename=relaysill-evidence.json"
+        return response
 
     @app.get("/api/evidence/<int:receipt>")
     @app.get("/evidence/<int:receipt>")
@@ -328,8 +474,10 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
         with db.connect() as conn:
             rows = conn.execute(
                 """SELECT id,title,owner,status,updated_at FROM cases
-                                    WHERE (?='' OR status=?) ORDER BY id DESC LIMIT ? OFFSET ?""",
-                (status, status, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE),
+                                    """
+                + ("WHERE status=? " if status else "")
+                + "ORDER BY id DESC LIMIT ? OFFSET ?",
+                ((status,) if status else ()) + (PAGE_SIZE + 1, (page - 1) * PAGE_SIZE),
             ).fetchall()
         return render_template(
             "cases.html",
@@ -366,19 +514,37 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
                 "SELECT * FROM decisions WHERE case_id=? ORDER BY version DESC", (case_id,)
             ).fetchall()
             pin = json.loads(row["pinned"])
-            records = read_observations(conn, pin["evidence"])
+            attached = {
+                r["version"]: r["receipt"]
+                for r in conn.execute("SELECT * FROM case_evidence WHERE case_id=?", (case_id,))
+            }
+            proposals = {
+                r["version"]: json.loads(r["snapshot"])
+                for r in conn.execute("SELECT * FROM proposals WHERE case_id=?", (case_id,))
+            }
+            changes = review.differences(conn, row) if row["status"] == "pending" else []
+            records = read_observations(
+                conn, list(dict.fromkeys(pin["evidence"] + list(attached.values())))
+            )
         actions = []
         owner = row["owner"] == g.user["name"] or g.user["role"] == "admin"
         if row["status"] == "open" and owner and "edit" in caps():
-            actions = [("note", "Add note"), ("submit", "Request approval")]
+            actions = [
+                ("note", "Add note"),
+                ("evidence", "Attach receipt"),
+                ("submit", "Request approval"),
+            ]
         elif (
             row["status"] == "pending"
             and row["proposed_by"] != g.user["name"]
             and "approve" in caps()
         ):
-            actions = [("approve", "Approve"), ("return", "Return for revision")]
+            actions = [] if changes else [("approve", "Approve")]
+            actions.append(("return", "Return for revision"))
         elif row["status"] == "approved" and owner and "edit" in caps():
-            actions = [("resolve", "Resolve case")]
+            actions = [("resolve", "Report resolution"), ("executed", "Report external execution")]
+        elif row["status"] == "resolved" and owner and "edit" in caps():
+            actions = [("reopen", "Reopen investigation")]
         return render_template(
             "case.html",
             title=row["title"],
@@ -387,6 +553,9 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
             pin=pin,
             records=records,
             actions=actions,
+            attached=attached,
+            proposals=proposals,
+            changes=changes,
         )
 
     @app.post("/cases/<int:case_id>")
@@ -397,7 +566,15 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
         note = request.form.get("note", "")
         action = request.form.get("action", "")
         with db.connect(write=True) as conn:
-            if not cases.transition(conn, case_id, version, actor_at(conn), action, note):
+            if not cases.transition(
+                conn,
+                case_id,
+                version,
+                actor_at(conn),
+                action,
+                note,
+                receipt=number(request.form.get("receipt"), 1) if action == "evidence" else None,
+            ):
                 abort(404, "This case is unavailable.")
         return redirect(url_for("case_detail", case_id=case_id), code=303)
 
@@ -405,10 +582,7 @@ def app_for(db, *, secure=False, hosts=("127.0.0.1",)):
     def sources():
         require("sources")
         with db.connect() as conn:
-            rows = conn.execute("""SELECT s.name,s.cursor,s.checked_at,s.success_at,s.failure,
-                s.batches,s.duplicates,(SELECT COUNT(*) FROM observations o WHERE o.source=s.name) AS accepted,
-                (SELECT COUNT(*) FROM quarantine q WHERE q.source=s.name) AS quarantined
-                FROM sources s ORDER BY s.name""").fetchall()
+            rows = health(conn)
             issues = conn.execute("""SELECT source,position,reason,digest,recorded FROM quarantine
                                      ORDER BY recorded DESC,source,position DESC LIMIT 50""").fetchall()
         return render_template("sources.html", title="Source health", rows=rows, issues=issues)

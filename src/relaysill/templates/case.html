@@ -17,14 +17,22 @@
   <section class="panel">
     <div class="panel-head"><h2>Decision history</h2></div>
     <ol class="history">{% for entry in decisions %}
-      <li><div><strong>{{ {'submit':'Requested approval','note':'Added note','approve':'Approved','return':'Returned for revision','resolve':'Resolved'}.get(entry.action, 'Opened') }}</strong><span class="row-detail">{{ entry.actor }} · Revision {{ entry.version }}</span></div>
-        <p>{{ entry.note }}</p><time datetime="{{ entry.at }}">{{ entry.at[:16]|replace('T',' ') }} UTC</time></li>
+      <li><div><strong>{{ {'evidence':'Added evidence','reopen':'Reopened','executed':'Reported external execution','submit':'Proposed response','note':'Added note','approve':'Approved','return':'Returned for revision','resolve':'Reported resolution'}.get(entry.action, 'Opened') }}</strong><span class="row-detail">{{ entry.actor }} · Revision {{ entry.version }}</span></div>
+        <p>{{ entry.note }}</p>
+        {% if entry.version in attached %}<a href="{{ url_for('evidence',receipt=attached[entry.version]) }}">Receipt {{ attached[entry.version] }}</a>{% endif %}
+        {% if entry.version in proposals %}{% set proposal = proposals[entry.version] %}
+        <details><summary>Review snapshot · receipt {{ proposal.known }}</summary>
+        <a href="{{ url_for('queue',at=proposal.effective,known=proposal.known) }}">{{ proposal.effective }} · Rule {{ proposal.rule }}</a>
+        <ul>{% for key,fact in proposal.facts.items() %}<li>{{ key }} · {% if fact[0] %}<a href="{{ url_for('evidence',receipt=fact[0]) }}">Receipt {{ fact[0] }}</a>{% else %}Unknown{% endif %} {{ fact[1] }}</li>{% endfor %}</ul>
+        <code>{{ proposal.digest }}</code></details>{% endif %}<time datetime="{{ entry.at }}">{{ entry.at[:16]|replace('T',' ') }} UTC</time></li>
     {% endfor %}</ol>
   </section>
 </div>
 {% if actions or case.status == "pending" %}
 <aside class="panel prose decision">
   <h2>Case decision</h2>
+  <p>Approval records a decision only. Report external work separately.</p>
+  {% if changes %}<div class="notice" role="alert">Evidence changed since submission. Return for review.<ul>{% for change in changes %}<li>{{ change }}</li>{% endfor %}</ul></div>{% endif %}
   {% if actions %}
   <form class="form-stack" method="post">
     <input type="hidden" name="csrf" value="{{ g.user.csrf }}">
@@ -32,6 +40,7 @@
     <label for="action">Action</label><select id="action" name="action">
       {% for value, label in actions %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
     </select>
+    {% if case.status=='open' %}<label for="receipt">Receipt ID for Attach receipt</label><input id="receipt" name="receipt" inputmode="numeric">{% endif %}
     <label for="note">Decision note</label><input id="note" name="note" maxlength="900" required>
     <button>Record decision</button>
   </form>

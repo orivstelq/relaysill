@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block body %}
+{% macro pin() %}{% for k,v in scope.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endmacro %}
+<h1>{{ title }}</h1>
+{% if mode=='suppliers' %}
+<form class="filters">{{ pin() }}<label>Supplier<select name="supplier">
+{% for key,s in vendors|dictsort %}<option value="{{ key }}" {% if key==vendor %}selected{% endif %}>{{ s.data.name }} · {{ key }}</option>{% endfor %}
+</select></label><button>Inspect supplier</button></form>
+{% if vendor in vendors %}<h2><a href="/evidence/{{ vendors[vendor].receipt }}">{{ vendors[vendor].data.name }}</a> · {{ vendors[vendor].data.status }}</h2>
+{% else %}<p>No supplier observation available.</p>{% endif %}
+<p>Shared demand shows possible exposure. Coverage from restoring all disrupted lots cannot establish individual supplier causality.</p>
+{% for lot,key,reason in lots %}
+<section class="panel prose"><h3><a href="/evidence/{{ lot.receipt }}">{{ lot.entity }}</a> · {{ lot.data.units }} units · {{ reason }}</h3>
+<p>{{ lot.data.arrival }} · <a href="/supply?{{ dict(scope,pool=key)|urlencode }}">{{ key }}</a> · <a href="/scenarios?{{ dict(scope,pool=key)|urlencode }}">Compare supply</a></p>
+{% for l in lines.values() if l.pool==key %}
+<p>{% if l.uncovered or l.due<view.effective %}<a href="{{ url_for('alert',key='order:'+l.order,**scope) }}">{{ l.order }}</a>{% else %}<a href="/evidence/{{ l.receipt }}">{{ l.order }}</a>{% endif %}
+· {{ l.customer }} · {{ l.uncovered }} uncovered · {% if lot.data.arrival>l.due %}after due date{% else %}{{ l.collective if l.collective!=none else 'unknown' }} potentially covered across blocked lots{% endif %}</p>
+{% endfor %}</section>{% else %}<p>No linked receipts.</p>{% endfor %}
+{% else %}
+{% if options %}
+<form class="filters">{{ pin() }}<label>SKU / site<select name="pool">{% for key in options %}<option {% if key==pool %}selected{% endif %}>{{ key }}</option>{% endfor %}</select></label><button>Inspect pool</button>
+<a href="/{{ 'scenarios' if mode=='supply' else 'supply' }}?{{ dict(scope,pool=pool)|urlencode }}">{{ 'Compare supply' if mode=='supply' else 'Supply and demand' }}</a></form>
+<h2>{{ pool }}</h2>
+{% if book.stock_receipt %}<p><a href="/evidence/{{ book.stock_receipt }}">Book stock {{ book.initial }}</a> · {{ book.stock_time }}{% if book.stale %} · Over 24 hours old{% endif %}</p>
+{% else %}<p class="notice">Missing book stock. Calculations provisionally use zero.</p>{% endif %}
+{% if book.count_receipt %}<p><a href="/evidence/{{ book.count_receipt }}">Physical count {{ book.count }}</a> · {{ book.count_time }} {% if book.initial!=none %} · Difference {{ '%+d'|format(book.count-book.initial) }}{% endif %}</p>{% endif %}
+{% if mode=='scenarios' %}
+<p>One hypothetical change per comparison. Moving a date preserves supplier status. Earlier debt consumes supply first.</p>
+{% for lot in book.lots if lot.reason in ['disrupted','eligible'] %}
+<form class="filters">{{ pin() }}<input type="hidden" name="pool" value="{{ pool }}"><input type="hidden" name="lot" value="{{ lot.lot }}">
+<strong>{{ lot.lot }} · {{ lot.units }} · {{ lot.reason }}</strong>
+{% if lot.reason=='disrupted' %}<button name="action" value="restore">Restore receipt</button>{% endif %}
+<button class="secondary" name="action" value="exclude">Exclude receipt</button>
+</form>
+<form class="filters">{{ pin() }}<input type="hidden" name="pool" value="{{ pool }}"><input type="hidden" name="lot" value="{{ lot.lot }}">
+<label>{{ lot.lot }} arrival<input name="arrival" required value="{{ lot.arrival }}"></label><button class="secondary" name="action" value="move">Move arrival</button></form>
+{% endfor %}
+<form class="filters">{{ pin() }}<input type="hidden" name="pool" value="{{ pool }}">
+<label>Hypothetical units<input required name="units" type="number" min="1" max="1000000"></label>
+<label>Arrival with UTC offset<input required name="arrival" value="{{ view.effective }}"></label>
+<button name="action" value="add">Add supply</button>
+<a href="/scenarios?{{ dict(scope,pool=pool)|urlencode }}">Reset</a></form>
+{% if result %}
+<h2>Baseline → hypothetical</h2>
+<p>{{ change|tojson }} · <a href="/api/scenarios?{{ request.args|urlencode }}">Download definition and results</a></p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Comparison">
+<table><thead><tr><th>Order</th><th>Allocated</th><th>Uncovered</th><th>Projected</th><th>Shortfall change</th></tr></thead>
+<tbody>{% for l in book.lines %}{% set h=result.hypothetical.lines[loop.index0] %}
+<tr><th>{{ l.order }}</th>{% for k in ('allocated','uncovered','projected') %}<td>{{ l[k] }} → {{ h[k] }}</td>{% endfor %}<td>{{ '%+d'|format(h.uncovered-l.uncovered) }}</td></tr>{% endfor %}</tbody></table></div>
+<p>Snapshot SHA-256 <code>{{ result.digest }}</code></p>
+{% endif %}{% endif %}
+<h2>Baseline allocation</h2>
+<p>Eligible inbound and prior demand are cumulative at each due date. Negative projected balances carry forward as backlog.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Allocation sequence">
+<table><thead><tr><th>Order · Customer</th><th>Due UTC</th>{% for label in ['Inbound','Prior demand','Backlog','Requested','Allocated','Uncovered','Projected'] %}<th class="num">{{ label }}</th>{% endfor %}</tr></thead>
+<tbody>{% for l in book.lines %}<tr><th><a href="/evidence/{{ l.receipt }}">{{ l.order }}</a> · {{ l.customer }}</th><td>{{ l.due[:16]|replace('T',' ') }}</td>
+{% for k in ('inbound','prior','backlog','requested','allocated','uncovered','projected') %}<td class="num">{{ l[k] }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="9">No open demand.</td></tr>{% endfor %}</tbody></table></div>
+<h2>Inbound lots</h2>
+{% for lot in book.lots %}<p><a href="/evidence/{{ lot.receipt }}">{{ lot.lot }}</a> · <a href="/suppliers?{{ dict(scope,supplier=lot.supplier)|urlencode }}">{{ lot.supplier }}</a> · {{ lot.units }} units · {{ lot.arrival }} · {{ lot.reason }}</p>{% else %}<p>No inbound observations.</p>{% endfor %}
+{% else %}<p>No inventory pools at this cutoff.</p>{% endif %}
+{% endif %}
+{% endblock %}

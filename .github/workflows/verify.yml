@@ -31,6 +31,8 @@ jobs:
       - run: uv run --locked ruff format --check src tests scripts
       - run: uv run --locked pytest -q
       - run: uv build --no-sources
+      - run: uv export --locked --no-dev --no-emit-project --no-header -o dist/relaysill-runtime.txt
+      - run: uv run --locked python scripts/first_run.py dist
       - run: uv run --locked python scripts/benchmark.py --groups 300 --runs 2
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - if: runner.os == 'Linux'
@@ -38,3 +40,4 @@ jobs:
       - if: runner.os == 'macOS'
         run: npx --no-install playwright install chromium
       - run: npm run browser
+      - run: node scripts/public.mjs

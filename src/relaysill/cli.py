@@ -2,13 +2,10 @@ import argparse
 import getpass
 import json
 import logging
-import os
 import sqlite3
 import sys
 import time
-from contextlib import closing
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from waitress import serve
 
@@ -17,6 +14,7 @@ from .db import Database
 from .demo import feed, make_demo
 from .ingest import SourceFailure, load_config, sync
 from .web import app_for
+from .workspace import copy_database, diagnose, initialize, launch
 
 
 def main(argv=None):
@@ -24,6 +22,13 @@ def main(argv=None):
     parser.add_argument("--db", type=Path, default=Path("relaysill.sqlite"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init")
+    sub.add_parser("migrate")
+    sub.add_parser("restore").add_argument("backup", type=Path)
+    sub.add_parser("doctor").add_argument("--config", type=Path)
+    sub.add_parser("validate").add_argument("config", type=Path)
+    training = sub.add_parser("demo")
+    training.add_argument("directory", type=Path)
+    training.add_argument("--port", type=int, default=8021)
     account = sub.add_parser("user-add")
     account.add_argument("name")
     account.add_argument("role", choices=("viewer", "analyst", "approver", "admin"))
@@ -50,6 +55,16 @@ def main(argv=None):
         parser.error("choose a port between 1024 and 65535")
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s", level=logging.INFO)
     try:
+        if args.command == "demo":
+            launch(args.directory, args.port)
+            return 0
+        if args.command == "validate":
+            for source in load_config(args.config):
+                print(source.name, source.adapter)
+            return 0
+        if args.command == "restore":
+            copy_database(args.backup, args.db, restore=True)
+            return 0
         if args.command == "demo-init":
             make_demo(args.directory, args.base, args.port)
             return 0
@@ -65,10 +80,19 @@ def main(argv=None):
             return 0
         db = Database(args.db)
         if args.command == "init":
-            db.migrate()
+            initialize(args.db)
+            print(
+                "Workspace initialized. Next run user-add NAME analyst, then create a separate approver."
+            )
             return 0
         if not db.path.is_file():
             raise ValueError("initialize the target database first")
+        if args.command == "migrate":
+            db.migrate()
+            return 0
+        if args.command == "doctor":
+            diagnose(db, args.config)
+            return 0
         if args.command == "user-add":
             if not sys.stdin.isatty():
                 raise ValueError("run user-add from a terminal")
@@ -115,16 +139,7 @@ def main(argv=None):
                 expose_tracebacks=False,
             )
         elif args.command == "backup":
-            target = args.destination.resolve()
-            with NamedTemporaryFile(dir=target.parent, prefix=".relaysill-backup-") as temporary:
-                with (
-                    closing(sqlite3.connect(db.path.as_uri() + "?mode=ro", uri=True)) as existing,
-                    closing(sqlite3.connect(temporary.name)) as copy,
-                ):
-                    existing.backup(copy)
-                    if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise ValueError("backup did not pass SQLite integrity check")
-                os.link(temporary.name, target)
+            copy_database(db.path, args.destination)
         return 0
     except KeyboardInterrupt:
         return 130

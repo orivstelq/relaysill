@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Overview</h1>
+<div class="summary"><a href="/?{{ scope|urlencode }}">{{ total }} active exceptions</a>
+<a href="/?{{ dict(scope,category='Order risk')|urlencode }}">{{ affected }} open orders at risk</a>
+<a href="/cases?status=pending">{{ pending }} pending reviews now</a>
+<span>{{ 'Live polls incomplete' if degraded else 'No failed or late polls' }}</span></div>
+<div class="workspace"><section class="panel prose">
+<h2>Uncovered by SKU and site</h2>
+{% for pool,units in totals.items() %}<p><a href="/supply?{{ dict(scope,pool=pool)|urlencode }}">{{ pool }}</a> · {{ units }} units</p>{% else %}<p>No shortfalls in the selected records.</p>{% endfor %}
+<p>Missing balances use provisional zero. Verify completeness before acting.</p></section>
+<section class="panel prose"><h2>Recent operational receipts</h2>
+{% for row in recent %}<p><a href="/evidence/{{ row.receipt }}">#{{ row.receipt }} · {{ row.kind }} · {{ row.entity }}</a> <small>{{ row.recorded[:19]|replace('T',' ') }} UTC</small></p>{% else %}<p>No observations at this cutoff.</p>{% endfor %}
+</section></div>
+{% endblock %}

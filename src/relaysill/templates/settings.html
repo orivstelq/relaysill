@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<section class="prose panel"><h1>Settings</h1>
+<p>{{ g.user.name }} · {{ g.user.role }} · Local session</p>
+<p>SQLite {{ sqlite }} · Schema {{ version }} · Allocation rule 1</p>
+<p>Run <code>relaysill --db desk.sqlite doctor --config sources.json</code> as the workspace owner to verify local storage and connector settings.</p>
+{% if g.user.role=='admin' %}
+<h2>Local administration</h2><p>From the service account, use <code>user-add NAME ROLE</code> or <code>user-disable NAME</code>. Disabling an account revokes its sessions.</p>
+<p>Run <code>relaysill --db desk.sqlite backup saved.sqlite</code>. Restore into an unused path with <code>relaysill --db recovered.sqlite restore saved.sqlite</code>. Verify the copy before switching workspaces.</p>
+{% endif %}</section>{% endblock %}

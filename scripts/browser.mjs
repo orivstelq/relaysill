@@ -35,6 +35,7 @@ try {
   function track(page) { page.on("pageerror", (error) => errors.push(error.message)); }
 
   async function signIn(page, login) {
+    page.setDefaultTimeout(15000);
     await page.goto("/signin");
     await page.getByLabel("Username").fill(login);
     await page.getByLabel("Password").fill(password);
@@ -124,8 +125,44 @@ try {
   await auditPage.getByRole("button", { name: "Replay", exact: true }).click();
   await auditPage.getByText("Historical snapshot", { exact: true }).waitFor();
   await auditPage.getByRole("heading", { name: "No matching exceptions" }).waitFor();
+  const sizes = [375, 768, 1024, 1440, 1920];
+  const capture = async (target, name, width) => {
+    assert.equal(await target.evaluate(() => document.documentElement.scrollWidth), width, name);
+    await target.screenshot({ path: path.join(output, name + "-" + width + ".png") });
+  };
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const width of sizes) {
+    await page.setViewportSize({width, height: 960});
+    await page.goto(orderURL.split("#")[0]);
+    await capture(page, "inspector", width);
+    await page.locator("#inspector h2").first().evaluate(node => node.textContent = "A".repeat(80));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
+    await page.locator("#inspector .back").press("Enter");
+    await page.locator(".results").waitFor();
+    assert.match(await page.evaluate(() => document.activeElement.textContent.trim()), /SO-4817/);
+    await page.keyboard.press("Enter");
+    await page.locator("#inspector").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "inspector");
+    assert.equal(await page.locator("button").last().evaluate(el => getComputedStyle(el).transitionDuration), "0s");
+    await page.getByRole("link",{name:"Compare supply"}).click();
+    await page.getByRole("button",{name:"Restore receipt"}).click();
+    await page.getByText("30 → 0", {exact:true}).waitFor();
+    await capture(page, "scenario", width);
+    await page.getByRole("link",{name:"Reset",exact:true}).click();
+    await page.getByLabel("Hypothetical units").fill("12");
+    await page.getByRole("button",{name:"Add supply"}).click();
+    await page.getByText("30 → 18",{exact:true}).waitFor();
+    for (const route of ["/","/supply","/suppliers","/cases","/overview","/settings"]) {
+      await page.goto(route);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width,route);
+    }
+  }
+  for (const route of ["/overview","/supply","/suppliers","/settings","/scenarios"]) {
+    await auditPage.goto(route);
+    await checkA11y(auditPage, route);
+  }
   assert.deepEqual(errors, []);
-  console.log("Chromium workflow passed. Five axe WCAG checks passed. Three screenshots captured.");
+  console.log("Chromium workflow passed. Ten axe checks and five viewport sizes passed.");
 } finally {
   if (browser) await browser.close();
   fixture.kill("SIGTERM");

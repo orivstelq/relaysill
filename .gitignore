@@ -9,3 +9,6 @@ dist/
 artifacts/
 .DS_Store
 node_modules/
+local-accounts.json
+**/training.sqlite*
+northline/

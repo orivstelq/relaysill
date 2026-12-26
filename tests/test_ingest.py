@@ -169,7 +169,7 @@ def test_version_check_and_idempotent_migration(database):
     database.migrate()
     with database.connect(write=True) as conn:
         assert conn.execute("PRAGMA code_version").fetchone() is None
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO quarantine VALUES ('missing',1,'bad','sha','when')")
         conn.execute("PRAGMA user_version=99")
