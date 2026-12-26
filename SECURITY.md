@@ -16,3 +16,9 @@ Relaysill uses a local SQLite database per organization. The OS account can admi
 | Integrity and availability | Transactions commit provenance and checkpoints atomically. Case decisions append through the application; an OS administrator can alter SQLite. Use restricted backups for recovery. Caps on batches, form data, connection count and active snapshot rows limit resource use. Retain and monitor source history on a local filesystem. |
 
 Authentication is local. This release has no SSO, MFA, per-tenant database sharing, record-level case assignments, independent audit witness or network intrusion detection. Browser checks do not constitute a conformance certification. Treat recommendations as operator decision support. See the [operator guide](docs/operator.md) for recovery and deployment assumptions.
+
+## Release 1 controls
+
+The console checks the configured Host and rejects foreign POST origins, including sign-in. Same-origin referrers preserve browser origin checks. Requests without an Origin still require the appropriate session or sign-in token. Keep the console on loopback. The public site is static and contains only a selected synthetic recording. Never publish a workspace, its backups, account file, source configuration or an operational export.
+
+Approval checks current related evidence and the case version under an immediate write transaction. Supporting receipt attachments reject restricted records. Shared notes are human-entered and have no automated redaction. A local administrator can modify files, database contents and checksums. Source checks and snapshot hashes support reproducibility without providing independent audit integrity. There is no distributed coordination, SSO or tenant isolation within a workspace.

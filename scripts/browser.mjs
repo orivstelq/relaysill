@@ -135,6 +135,14 @@ try {
     await page.setViewportSize({width, height: 960});
     await page.goto(orderURL.split("#")[0]);
     await capture(page, "inspector", width);
+    await page.locator("#inspector h2").first().evaluate(node => node.textContent = "A".repeat(80));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
+    await page.locator("#inspector .back").press("Enter");
+    await page.locator(".results").waitFor();
+    assert.match(await page.evaluate(() => document.activeElement.textContent.trim()), /SO-4817/);
+    await page.keyboard.press("Enter");
+    await page.locator("#inspector").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "inspector");
     assert.equal(await page.locator("button").last().evaluate(el => getComputedStyle(el).transitionDuration), "0s");
     await page.getByRole("link",{name:"Compare supply"}).click();
     await page.getByRole("button",{name:"Restore receipt"}).click();

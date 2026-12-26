@@ -26,3 +26,9 @@ Apple M2, 8 GiB, macOS 27.3, Python 3.12.16, SQLite 3.54.1. Locked sync and all 
 | [Reproduction](baseline-v0.1.0-rerun.json) | 29,910 | 30.458 / 34.040 | 334 / 0 / 0 |
 
 The slower rerun predates engineering changes. Neither run measures operational prediction accuracy, user latency or sustained capacity.
+
+## Delivered scope in 1.0.0
+
+The selected finding now stays beside the filtered queue on wide displays. Operators can trace each pool through the allocation sequence, inspect dated variance evidence, compare a single hypothetical change, export the supporting sample and review a separate proposal snapshot. Source administration distinguishes incomplete, failed, empty and overdue polls. The public recording exposes pre- and post-correction evidence without any application server.
+
+Limits remain deliberate. This desk does not schedule production, infer causal responsibility, post transactions, optimize inventory, monitor a distributed fleet or certify the underlying records. Supplier alerts retain bounded samples. The full pool ledger shows open demand and the related supplier receipts.
